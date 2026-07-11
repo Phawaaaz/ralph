@@ -1,11 +1,18 @@
 #!/bin/bash
 # Ralph Wiggum - Long-running AI agent loop
-# Usage: ./ralph.sh [--tool amp|claude] [max_iterations]
+# Usage: ./ralph.sh [--tool amp|claude|aider] [--model <model>] [max_iterations]
+#
+# --tool aider lets Ralph run on any model API (OpenAI, Anthropic, Gemini,
+# DeepSeek, OpenRouter, local Ollama models, etc.) via aider, which uses
+# LiteLLM under the hood. Pick a model with --model and set the matching
+# provider API key env var (e.g. OPENAI_API_KEY, GEMINI_API_KEY,
+# DEEPSEEK_API_KEY, OPENROUTER_API_KEY) before running. See README.md.
 
 set -e
 
 # Parse arguments
 TOOL="amp"  # Default to amp for backwards compatibility
+MODEL=""    # Only used by --tool aider
 MAX_ITERATIONS=10
 
 while [[ $# -gt 0 ]]; do
@@ -16,6 +23,14 @@ while [[ $# -gt 0 ]]; do
       ;;
     --tool=*)
       TOOL="${1#*=}"
+      shift
+      ;;
+    --model)
+      MODEL="$2"
+      shift 2
+      ;;
+    --model=*)
+      MODEL="${1#*=}"
       shift
       ;;
     *)
@@ -29,8 +44,15 @@ while [[ $# -gt 0 ]]; do
 done
 
 # Validate tool choice
-if [[ "$TOOL" != "amp" && "$TOOL" != "claude" ]]; then
-  echo "Error: Invalid tool '$TOOL'. Must be 'amp' or 'claude'."
+if [[ "$TOOL" != "amp" && "$TOOL" != "claude" && "$TOOL" != "aider" ]]; then
+  echo "Error: Invalid tool '$TOOL'. Must be 'amp', 'claude', or 'aider'."
+  exit 1
+fi
+
+# aider needs to know which model API to call
+if [[ "$TOOL" == "aider" && -z "$MODEL" ]]; then
+  echo "Error: --tool aider requires --model <model> (e.g. --model gpt-4o, --model gemini/gemini-2.0-flash, --model deepseek/deepseek-chat, --model claude-sonnet-4-5)."
+  echo "Also make sure the matching provider API key env var is set (e.g. OPENAI_API_KEY, GEMINI_API_KEY)."
   exit 1
 fi
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -79,7 +101,11 @@ if [ ! -f "$PROGRESS_FILE" ]; then
   echo "---" >> "$PROGRESS_FILE"
 fi
 
-echo "Starting Ralph - Tool: $TOOL - Max iterations: $MAX_ITERATIONS"
+if [[ "$TOOL" == "aider" ]]; then
+  echo "Starting Ralph - Tool: $TOOL - Model: $MODEL - Max iterations: $MAX_ITERATIONS"
+else
+  echo "Starting Ralph - Tool: $TOOL - Max iterations: $MAX_ITERATIONS"
+fi
 
 for i in $(seq 1 $MAX_ITERATIONS); do
   echo ""
@@ -90,9 +116,15 @@ for i in $(seq 1 $MAX_ITERATIONS); do
   # Run the selected tool with the ralph prompt
   if [[ "$TOOL" == "amp" ]]; then
     OUTPUT=$(cat "$SCRIPT_DIR/prompt.md" | amp --dangerously-allow-all 2>&1 | tee /dev/stderr) || true
-  else
+  elif [[ "$TOOL" == "claude" ]]; then
     # Claude Code: use --dangerously-skip-permissions for autonomous operation, --print for output
     OUTPUT=$(claude --dangerously-skip-permissions --print < "$SCRIPT_DIR/CLAUDE.md" 2>&1 | tee /dev/stderr) || true
+  else
+    # aider: --model selects any provider's model via LiteLLM (OpenAI, Anthropic,
+    # Gemini, DeepSeek, OpenRouter, local Ollama, etc.); --yes-always runs
+    # autonomously; --no-auto-commits lets the prompt's own commit-message
+    # format (via proposed shell commands) drive commits instead of aider's.
+    OUTPUT=$(aider --model "$MODEL" --yes-always --no-auto-commits --message-file "$SCRIPT_DIR/AIDER.md" 2>&1 | tee /dev/stderr) || true
   fi
   
   # Check for completion signal
